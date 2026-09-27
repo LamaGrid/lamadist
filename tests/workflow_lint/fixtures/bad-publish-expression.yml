@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: the environment is an expression, but it
+# tests only the ref and does not require the push event.
+---
+name: bad-publish-expression
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref == 'refs/heads/main' && 'yocto-publish' || '' }}
+    steps:
+      - run: echo build

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: PyYAML expands a merge key while it loads
+# the file, before any bound the lint sets, so the lint refuses one.
+---
+name: bad-merge-key
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+x-defaults: &defaults
+  runs-on: ubuntu-latest
+jobs:
+  build:
+    <<: *defaults
+    steps:
+      - run: echo build

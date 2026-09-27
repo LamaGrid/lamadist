@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a workflow that pull requests run selects a
+# job's environment with an expression the lint cannot vouch for.
+---
+name: bad-environment-other-expression
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.target }}
+    steps:
+      - run: echo build

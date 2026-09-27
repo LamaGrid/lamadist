@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a workflow with no `on` key has no
+# declared triggers to check.
+---
+name: bad-no-on
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build

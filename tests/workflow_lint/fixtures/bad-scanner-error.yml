@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: an unclosed quoted scalar is not YAML.
+---
+name: "bad-scanner-error
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build

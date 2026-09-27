@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: YAML 1.1 reads a bare `on` as true and a
+# quoted 'on' as text, so the two are different keys to PyYAML, and a
+# lint that reads one never sees the other.
+---
+name: bad-quoted-and-bare-on
+'on':
+  push:
+    branches: [main]
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build

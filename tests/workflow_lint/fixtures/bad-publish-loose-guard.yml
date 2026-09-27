@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: the push guard appears in the
+# expression, but after the `||` it does not require the push event, so
+# a run of another event on the main ref selects the publishing
+# environment.
+---
+name: bad-publish-loose-guard
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: >-
+      ${{ github.event_name == 'push' || github.ref == 'refs/heads/main'
+      && 'yocto-publish' || '' }}
+    steps:
+      - run: echo build

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: push has a filter, but not a branch
+# filter, so it runs on every branch.
+---
+name: bad-push-no-branches
+on:
+  push:
+    paths: ['src/**']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build

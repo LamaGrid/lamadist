@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must pass the trigger lint: the only expression is the canonical guard.
+---
+name: good-environment-canonical
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'yocto-publish' || '' }}
+    steps:
+      - run: echo build

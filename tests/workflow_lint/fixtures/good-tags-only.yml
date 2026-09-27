@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Passes the trigger lint: a push filtered by tags alone never runs
+# on a branch.
+---
+name: good-tags-only
+on:
+  push:
+    tags: ['v*']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
