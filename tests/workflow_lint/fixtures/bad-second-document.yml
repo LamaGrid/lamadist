@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a second document follows the workflow,
+# so the file is not one YAML document and the lint reads neither.
+---
+name: bad-second-document
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+---
+on:
+  workflow_run:
+    workflows: [CI]

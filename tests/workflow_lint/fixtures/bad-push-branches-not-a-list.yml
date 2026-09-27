@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a push branch filter that is neither a
+# name nor a list of names.
+---
+name: bad-push-branches-not-a-list
+on:
+  push:
+    branches: 5
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build

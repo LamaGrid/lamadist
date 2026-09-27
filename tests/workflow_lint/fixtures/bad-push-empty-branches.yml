@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: an empty branch list is no branch filter.
+---
+name: bad-push-empty-branches
+on:
+  push:
+    branches: []
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build

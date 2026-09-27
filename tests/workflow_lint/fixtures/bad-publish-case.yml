@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: environment names are case-insensitive,
+# so a differently cased name is the same publishing environment.
+---
+name: bad-publish-case
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: Yocto-Publish
+    steps:
+      - run: echo build

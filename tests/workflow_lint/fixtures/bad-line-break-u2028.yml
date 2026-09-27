@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: the name holds U+2028, which PyYAML reads
+# as a line break and a YAML 1.2 reader reads as text, so the two can
+# disagree on where a line ends.  The file is otherwise good.
+---
+name: "bad-line-break-u2028 still the name"
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build

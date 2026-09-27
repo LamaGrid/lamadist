@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a job that calls a reusable workflow in a
+# workflow reachable from pull_request.  The lint reads only this file,
+# so it cannot see the environment that the called workflow's jobs name.
+---
+name: bad-reusable-workflow-on-pr
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  build:
+    uses: example/other/.github/workflows/publish.yml@v1

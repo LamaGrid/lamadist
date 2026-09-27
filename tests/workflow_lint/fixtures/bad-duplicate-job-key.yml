@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a duplicate key anywhere hides a value,
+# here the first environment of a job reachable from pull_request.
+---
+name: bad-duplicate-job-key
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: yocto-publish
+    environment: staging
+    steps:
+      - run: echo build

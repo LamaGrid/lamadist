@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a U+FEFF at the start of the jobs line
+# makes PyYAML read the key as text other than jobs, which hides the job
+# that names the publishing environment outright.
+---
+name: bad-byte-order-mark-mid-file
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+﻿jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: yocto-publish
+    steps:
+      - run: echo build
