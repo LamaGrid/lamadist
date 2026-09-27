@@ -437,6 +437,88 @@ checked.
 - **Sstate cache** (`/__w/_sstate`): Always preserved across builds.
 - **Build directory**: Cleaned on merges to `main`; reused on PR builds.
 
+### Publishing build cache objects
+
+The x86_64 and qemuarm64 jobs carry two steps that fill the cache
+mirrors; no build reads the mirrors yet.  `Publish snapshot` runs
+before the build and records the cache objects that exist.  `Publish to
+mirrors` runs after the build and the task isolation check, and copies
+to the mirrors the sstate archives and downloads that appeared since
+the snapshot, and the build's own buildstats.  Where jobs share the
+caches, what appeared can include another job's objects.
+It also includes the archives that setscene fetched from the upstream
+sstate mirror into `SSTATE_DIR` during the build, and those are
+published too, as intended: the mirrors are private caches for this
+project's builds, and a complete mirror is the goal.  The docstring of
+`.mise/lib/publish.py` holds the selection rules.  Only a 200 answer to
+a HEAD counts as present, so a mirror that answers 200 to every HEAD
+gets no cache objects (it still gets this build's buildstats, the usage
+list, and the manifest), and publish reports it ok with 0 objects.  The
+usage list names the archives with an mtime at or after the snapshot
+that a mirror's HEAD found or left unknown.  Of the buildstats, only
+the directory named by this build's BUILDNAME goes.
+
+A failed publish step does not fail the job.  Publish serves the
+mirrors in list order under one deadline (`LAMADIST_PUBLISH_DEADLINE`,
+30 minutes by default), shared out as it goes: each mirror's survey and
+upload get a share of the time left, and a mirror that finishes early
+passes its time on.  The shares bound a mirror only in part: each
+socket operation of a status read or a HEAD has a 10-second limit, not
+the whole exchange or a host name lookup, so a mirror that sends a byte
+every few seconds can run past its share; hashing the downloads for the
+manifest and summing the upload size run without a deadline check; and
+each purge has up to 60 seconds outside the deadline.  A HEAD that
+leaves its name unknown (no answer, or an answer other than 200 or 404,
+a redirect included, which is not followed) may be sent once more, and
+a mirror fails when three names in a row stay unknown; any 200 or 404
+starts that count again.  A cache directory that cannot be listed, or a
+tree too deep to walk, fails the snapshot step (exit 2) or the publish
+(`failed`), so an unreadable directory never reads as empty.  When a
+mirror's share runs out before its moves are done, publish tries to
+purge what it staged there (one purge, 60 seconds), so a build whose
+upload overruns its share, such as a cold build, publishes nothing to
+that mirror past the moves already done.  That failure is intended: the
+mirror misses objects, rather than the job running past the deadline.
+
+The steps are off until the `LAMADIST_PUBLISH_MIRRORS` secret lists a
+mirror: with no list, neither step publishes.  Before the list is set,
+the repository and the site must meet these conditions:
+
+0. On a push to `main` with no list, both steps ran green and printed
+   `publish: no mirrors configured, nothing to do`.  That run shows only
+   that the script starts and prints the no-mirror line; it tests no
+   snapshot, survey, or upload.
+1. The secrets `LAMADIST_PUBLISH_MIRRORS` (space-separated
+   `HOST:READ_PORT:WRITE_PORT` entries), `LAMADIST_PUBLISH_USER`, and
+   `LAMADIST_PUBLISH_PASSWORD` exist.  The publishing jobs name no
+   environment, so these are repository secrets.
+2. Each mirror refuses anonymous writes, and refuses overwrites and
+   deletes outside staging.  The moves' `--ignore-existing` is a check
+   on the client side, so only the mirror can stop a second writer from
+   replacing a published object.  Each mirror also expires stale
+   `.inflight-*` staging trees, after an age of its choosing: a publish
+   killed outright (SIGKILL), a failed purge, or an unreachable mirror
+   leaves its tree.  Each mirror also refreshes its status file,
+   `/.status/df.json`, at least every 2 minutes.
+3. The transport to each mirror's write port is protected: the publish
+   credential goes as HTTP Basic auth, over plain `http`.
+4. The job's storage and image are out of other jobs' reach: tool
+   storage (the mise store) and the runner's temporary directory
+   (`RUNNER_TEMP`) per job; caches (sstate, downloads, buildstats) that
+   fork jobs cannot write; and a builder image tag that only `main`'s
+   container build can write, since the steps trust the tools in it.  A
+   fork job that writes the tool storage or a cache can put code or
+   objects next to the credential, and the mirrors inherit them.
+
+After the list is set, check the first publishing build: its snapshot
+step must exit 0, and its report must show the verdict, and an object
+count for each mirror.  A failing publish step leaves the job green, so
+on later builds watch the publish steps' annotations.
+
+tests/ci pins the builder image reference of the publishing jobs.  At
+the site-contract cutover, change it in the workflow and in tests/ci in
+the same change.
+
 ---
 
 ## Container Python Dependencies

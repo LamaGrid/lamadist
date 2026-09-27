@@ -219,6 +219,19 @@ jobs:
           rm -rf "${GITHUB_WORKSPACE}/build/tmp"
           echo "Cleaned build/tmp directory"
 
+      # Record the caches before the build, so the publish step after
+      # it offers what appeared during the build.  Where jobs share
+      # the caches, that can include objects another job wrote in the
+      # same window.  Without a configured mirror list (a fork pull
+      # request does not receive repository secrets) it does nothing.
+      - name: Publish snapshot
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
+        run: /usr/bin/python3 -I .mise/lib/publish.py snapshot --state "${RUNNER_TEMP}/publish-state.json"
+        env:
+          LAMADIST_PUBLISH_MIRRORS: ${{ secrets.LAMADIST_PUBLISH_MIRRORS }}
+
       # A push to main runs the same build its PR ran: same sstate
       # universe, so the merge re-verifies what the PR proved in
       # minutes.  The release profile (full SPDX source inventory,
@@ -241,10 +254,13 @@ jobs:
           # receive secrets -- means the build task disables icecc
           # and compiles locally.
           LAMADIST_ICECC_SCHEDULER: ${{ secrets.LAMADIST_ICECC_SCHEDULER }}
-          # Builds outside pull requests compile every object locally.
+          # Builds outside pull requests, and builds that publish to
+          # the cache mirrors, compile every object locally.
           # Local-only keeps the icecc class, so task signatures and
           # the sstate they restore are unchanged.
-          LAMADIST_ICECC_LOCAL_ONLY: ${{ github.event_name != 'pull_request' && '1' || '' }}
+          LAMADIST_ICECC_LOCAL_ONLY: >-
+            ${{ (github.event_name != 'pull_request'
+            || secrets.LAMADIST_PUBLISH_MIRRORS != '') && '1' || '' }}
           # Private hash-equivalence server (see kas/main.kas.yml
           # 10_cache).  Also a masked secret: infrastructure names
           # stay out of public run logs.  Unset falls back to
@@ -262,8 +278,30 @@ jobs:
       # BitBake cuts each task off the network with an unprivileged
       # user namespace, and silently skips that when the kernel or
       # the pod's security profile refuses one.  Fail loudly instead.
+      # It runs after a failed build too, and the publish step runs
+      # only when this check succeeded.
       - name: Check task network isolation
+        id: isolation
+        if: ${{ !cancelled() }}
         run: python3 .mise/lib/check-task-isolation.py ext/bitbake/lib
+
+      # Upload to the mirrors what appeared during the build and this
+      # build's own buildstats.  It runs on success and on a build
+      # failure, but not after a cancellation, and only when the
+      # isolation check succeeded.  With no mirror list it publishes
+      # nothing.  This step and the snapshot step must run only tools
+      # from their image, by absolute path, under a pinned shell; the
+      # site must keep tool storage per job.
+      - name: Publish to mirrors
+        if: ${{ !cancelled() && steps.isolation.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 35
+        shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
+        run: /usr/bin/python3 -I .mise/lib/publish.py publish --state "${RUNNER_TEMP}/publish-state.json"
+        env:
+          LAMADIST_PUBLISH_MIRRORS: ${{ secrets.LAMADIST_PUBLISH_MIRRORS }}
+          LAMADIST_PUBLISH_USER: ${{ secrets.LAMADIST_PUBLISH_USER }}
+          LAMADIST_PUBLISH_PASSWORD: ${{ secrets.LAMADIST_PUBLISH_PASSWORD }}
 
       # TODO: Upload build artifacts when ready
       # - name: Upload artifacts
@@ -308,6 +346,14 @@ jobs:
           rm -rf "${GITHUB_WORKSPACE}/build/tmp"
           echo "Cleaned build/tmp directory"
 
+      - name: Publish snapshot
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
+        run: /usr/bin/python3 -I .mise/lib/publish.py snapshot --state "${RUNNER_TEMP}/publish-state.json"
+        env:
+          LAMADIST_PUBLISH_MIRRORS: ${{ secrets.LAMADIST_PUBLISH_MIRRORS }}
+
       - name: Build
         run: mise run build --bsp qemuarm64 --ci --qa
         env:
@@ -324,6 +370,31 @@ jobs:
           # deterministic local compiler and drops the farm dependency,
           # matching the hardware jobs.  hashserv still dedups sstate.
           LAMADIST_HASHSERVE: ${{ secrets.LAMADIST_HASHSERVE }}
+          # The x86_64 job's local-only switch.  This build enables no
+          # icecc; the switch keeps a build that can publish local if
+          # this step ever enables it.
+          LAMADIST_ICECC_LOCAL_ONLY: >-
+            ${{ (github.event_name != 'pull_request'
+            || secrets.LAMADIST_PUBLISH_MIRRORS != '') && '1' || '' }}
+
+      # The same check as the x86_64 job's: this job's publish step
+      # runs only when the check, after the build, shows that BitBake
+      # can cut this job's tasks off the network.
+      - name: Check task network isolation
+        id: isolation
+        if: ${{ !cancelled() }}
+        run: python3 .mise/lib/check-task-isolation.py ext/bitbake/lib
+
+      - name: Publish to mirrors
+        if: ${{ !cancelled() && steps.isolation.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 35
+        shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
+        run: /usr/bin/python3 -I .mise/lib/publish.py publish --state "${RUNNER_TEMP}/publish-state.json"
+        env:
+          LAMADIST_PUBLISH_MIRRORS: ${{ secrets.LAMADIST_PUBLISH_MIRRORS }}
+          LAMADIST_PUBLISH_USER: ${{ secrets.LAMADIST_PUBLISH_USER }}
+          LAMADIST_PUBLISH_PASSWORD: ${{ secrets.LAMADIST_PUBLISH_PASSWORD }}
 
       # Secure Boot on the aarch64 gate.  Enroll the project PK/KEK/db
       # into the container's AAVMF varstore (virt-fw-vars runs directly
