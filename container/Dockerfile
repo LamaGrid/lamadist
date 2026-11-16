@@ -31,6 +31,44 @@ RUN curl -fsSL -o openssh.tar.gz \
   ./configure &&\
   make -j"$(nproc)" ssh scp ssh-keygen
 
+# rclone stage.  The CI publish step uploads with rclone, so the image
+# carries it at a fixed path and the step runs it by absolute path.  The
+# release is pinned by version (equal to the rclone pin in .mise.toml)
+# and by a SHA-256 digest per architecture (equal to the checksums in
+# mise.lock), and the download is checked before it is unpacked.  The
+# tools that fetch and unpack it stay in this stage, so the final image
+# takes rclone from nowhere but the verified release.
+FROM ubuntu:22.04 AS rclone
+
+SHELL ["/bin/bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND noninteractive
+
+# Keep these equal to the rclone pin in .mise.toml and the checksums in
+# mise.lock; a test checks that they are.
+ARG TARGETARCH
+ARG RCLONE_VERSION=1.76.0
+ARG RCLONE_SHA256_AMD64=b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7
+ARG RCLONE_SHA256_ARM64=ee169016675e23a69d77240565133ff7dbc9b33d16fa8f7053d4af39f1eaeb78
+
+RUN apt-get update &&\
+  apt-get install --no-install-recommends -y ca-certificates curl unzip &&\
+  rm -rf /var/lib/apt/lists/*
+
+WORKDIR /usr/src/rclone
+RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" &&\
+  case "${arch}" in \
+    amd64) sha="${RCLONE_SHA256_AMD64}" ;; \
+    arm64) sha="${RCLONE_SHA256_ARM64}" ;; \
+    *) echo "no rclone release is pinned for ${arch}" >&2; exit 1 ;; \
+  esac &&\
+  asset="rclone-v${RCLONE_VERSION}-linux-${arch}" &&\
+  curl -fsSL -o rclone.zip \
+    "https://github.com/rclone/rclone/releases/download/v${RCLONE_VERSION}/${asset}.zip" &&\
+  echo "${sha}  rclone.zip" | sha256sum -c - &&\
+  unzip -q rclone.zip &&\
+  install -m 0755 "${asset}/rclone" /usr/src/rclone/rclone
+
 FROM ubuntu:22.04
 
 SHELL ["/bin/bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", "-c"]
@@ -103,8 +141,18 @@ COPY --from=openssh /usr/src/openssh/ssh-keygen /usr/local/bin/ssh-keygen
 COPY --from=openssh /usr/src/openssh/ssh /usr/local/bin/ssh
 COPY --from=openssh /usr/src/openssh/scp /usr/local/bin/scp
 
+# rclone from the verified release in the rclone stage above, at the path
+# the publish step runs it from.  Nothing else in the image provides it.
+COPY --from=rclone /usr/src/rclone/rclone /usr/local/bin/rclone
+
 USER builder
 WORKDIR /home/builder
+
+# Smoke step: run the baked tools once, as the user the jobs run, so an
+# image whose tools cannot start fails its own build.  No test before
+# this step runs them in the image.
+RUN /usr/local/bin/rclone version >/dev/null
+
 # -r 2:15: rewrite SIGINT to SIGTERM so a Ctrl-C on the host shuts
 # kas and bitbake down cleanly instead of leaving them mid-interrupt.
 ENTRYPOINT ["/bin/dumb-init", "-r", "2:15", "/usr/local/bin/kas"]
