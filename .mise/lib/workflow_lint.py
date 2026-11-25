@@ -5,12 +5,14 @@ The repository is public and pull requests run workflows.  A credential
 that only ``main`` may use must not be reachable from code an outside
 contributor controls.  This lint requires of every workflow:
 
-- Only ``push`` (``main`` and tags), ``pull_request``, and
+- Only ``push`` (``main`` and tags), ``pull_request``, ``schedule``, and
   ``workflow_dispatch`` may trigger a workflow.  ``pull_request_target``,
   ``workflow_run``, ``issue_comment`` and the like run with secrets, and
   a workflow they trigger that checks out a contributor's code hands
   those secrets to that code.
 - A push trigger must filter by branch (only ``main``) or by tags alone.
+- In a workflow triggered by ``schedule``, no job may name an
+  environment or call a reusable workflow.
 - A workflow must declare its triggers.
 - No mapping may repeat a key, or hold both a quoted ``'on'`` and a
   bare ``on``: either form hides a value from this lint.
@@ -62,7 +64,9 @@ from typing import Any, Final
 
 import yaml
 
-ALLOWED_TRIGGERS: Final = frozenset({"push", "pull_request", "workflow_dispatch"})
+ALLOWED_TRIGGERS: Final = frozenset(
+    {"push", "pull_request", "schedule", "workflow_dispatch"}
+)
 PUBLISH_ENVIRONMENT: Final = "yocto-publish"
 # The one accepted way to select the publishing environment from a workflow
 # that pull requests can trigger, compared after whitespace is collapsed.
@@ -202,6 +206,23 @@ def _environment_name(job: Mapping[str, object]) -> str:
     return str(env) if env is not None else ""
 
 
+def _check_scheduled_jobs(jobs: Mapping[str, object]) -> list[str]:
+    problems: list[str] = []
+    for job_id, job in jobs.items():
+        if not isinstance(job, Mapping):
+            continue
+        if _environment_name(job).strip():
+            problems.append(
+                f"job '{job_id}' names an environment and the workflow runs on schedule"
+            )
+        if "uses" in job:
+            problems.append(
+                f"job '{job_id}' calls a reusable workflow and the workflow"
+                " runs on schedule"
+            )
+    return problems
+
+
 def _check_jobs(jobs: Mapping[str, object], reachable_from_pr: bool) -> list[str]:
     problems: list[str] = []
     for job_id, job in jobs.items():
@@ -291,6 +312,8 @@ def lint_file(path: Path) -> list[str]:
         if not triggers:
             problems.append("workflow declares no 'on' triggers")
         problems += _check_jobs(jobs, "pull_request" in triggers)
+        if "schedule" in triggers:
+            problems += _check_scheduled_jobs(jobs)
     except ValueError as err:
         # Turning an integer past Python's digit limit into text raises it.
         kind = type(err).__name__
