@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a job in a scheduled workflow names an
+# environment.
+---
+name: bad-schedule-environment
+on:
+  schedule:
+    - cron: '17 3 * * 6'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - run: echo build

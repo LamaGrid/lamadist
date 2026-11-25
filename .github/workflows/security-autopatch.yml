@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+---
+name: Security auto-patch
+
+on:
+  schedule:
+    # Saturday 03:17 in New York local time.  actionlint 1.7.12 accepts
+    # the `timezone` key; the first scheduled run will show how GitHub
+    # applies it.
+    - cron: '17 3 * * 6'
+      timezone: "America/New_York"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-autopatch
+  cancel-in-progress: false
+
+jobs:
+  skew:
+    name: Skew
+    # Needs no site runner and no secret: the job only sleeps.
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      # Width of the random start delay.  The latest start is 03:17
+      # plus this many minutes (03:57 at 40).
+      SKEW_MINUTES: '40'
+    steps:
+      - name: Sleep a random 0 to SKEW_MINUTES minutes
+        run: |
+          delay=$(( RANDOM % (SKEW_MINUTES * 60 + 1) ))
+          echo "Sleeping ${delay}s"
+          sleep "${delay}"
