@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for the CI mirror publish step (.mise/lib/publish.py).
+"""Tests for the CI mirror publish step (container/publish/publish.py).
 
 Unit tests cover the selection rules and the per-mirror decisions.  The
 integration test runs the whole step against two real rclone mirrors
@@ -47,7 +47,7 @@ except ModuleNotFoundError:
     yaml = None
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / ".mise" / "lib"))
+sys.path.insert(0, str(ROOT / "container" / "publish"))
 
 import publish
 
@@ -455,6 +455,85 @@ def test_publish_requires_every_input_and_names_the_missing_one(
     assert absent in capsys.readouterr().err
 
 
+def _stdin(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
+    monkeypatch.setattr(publish.sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+
+
+def _records(**values: str) -> bytes:
+    return b"".join(f"{k}={v}".encode() + b"\0" for k, v in values.items())
+
+
+def test_the_secrets_are_read_from_standard_input(
+    tmp_path: Path,
+    clean_env: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With the flag, the inputs come from stdin; none is in the environment."""
+    _stdin(
+        clean_env,
+        _records(
+            LAMADIST_PUBLISH_MIRRORS="m1.example.invalid:1:2",
+            LAMADIST_PUBLISH_USER="tester",
+            LAMADIST_PUBLISH_PASSWORD="p=q",
+        ),
+    )
+    for key in ("SSTATE_DIR", "DL_DIR", "BUILDSTATS_BASE"):
+        clean_env.setenv(key, str(tmp_path / key))
+    state = tmp_path / "s.json"
+    assert publish.main(["publish", "--state", str(state), "--secrets-stdin"]) == 0
+    assert "no snapshot to compare against" in capsys.readouterr().out
+
+
+def test_the_inputs_from_standard_input_parse_as_records() -> None:
+    data = _records(
+        LAMADIST_PUBLISH_MIRRORS="a:1:2 b:3:4", LAMADIST_PUBLISH_USER="tester"
+    )
+    assert publish.read_inputs(io.BytesIO(data)) == {
+        "LAMADIST_PUBLISH_MIRRORS": "a:1:2 b:3:4",
+        "LAMADIST_PUBLISH_USER": "tester",
+    }
+
+
+def test_with_the_flag_the_environment_values_are_ignored(
+    tmp_path: Path,
+    clean_env: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for key in publish.REQUIRED_INPUTS:
+        clean_env.setenv(key, "1")
+    _stdin(clean_env, _records(LAMADIST_PUBLISH_MIRRORS="m1.example.invalid:1:2"))
+    state = tmp_path / "s.json"
+    assert publish.main(["publish", "--state", str(state), "--secrets-stdin"]) == 2
+    err = capsys.readouterr().err
+    assert "LAMADIST_PUBLISH_USER" in err
+    assert "LAMADIST_PUBLISH_PASSWORD" in err
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"LAMADIST_PUBLISH_MIRRORS=s3cret",
+        b"OTHER=s3cret\0",
+        b"LAMADIST_PUBLISH_USER=s3cret\0LAMADIST_PUBLISH_USER=s3cret\0",
+        b"s3cret\0",
+        b"LAMADIST_PUBLISH_USER=\xffs3cret\0",
+    ],
+    ids=["unterminated", "unknown_name", "repeated", "no_name", "not_utf8"],
+)
+def test_malformed_standard_input_exits_2_without_its_values(
+    data: bytes,
+    tmp_path: Path,
+    clean_env: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _stdin(clean_env, data)
+    state = tmp_path / "s.json"
+    assert publish.main(["snapshot", "--state", str(state), "--secrets-stdin"]) == 2
+    out = capsys.readouterr()
+    assert "standard input" in out.err
+    assert "s3cret" not in out.out + out.err
+
+
 def test_the_mirror_list_and_the_credential_are_the_only_inputs() -> None:
     assert publish.REQUIRED_INPUTS == (
         "LAMADIST_PUBLISH_MIRRORS",
@@ -639,6 +718,122 @@ def test_a_snapshot_that_fails_before_its_rename_leaves_no_partial_file(
     assert list(state.parent.iterdir()) == []
 
 
+def test_snapshot_creates_a_private_state_directory(tmp_path: Path) -> None:
+    cfg = _config(tmp_path, ["m1.example.invalid:1:2"])
+    state = tmp_path / "lamadist-publish" / "state.json"
+    publish.snapshot(cfg, state)
+    assert state.is_file()
+    assert state.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_snapshot_refuses_a_state_directory_open_to_others(tmp_path: Path) -> None:
+    cfg = _config(tmp_path, ["m1.example.invalid:1:2"])
+    directory = tmp_path / "lamadist-publish"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    with pytest.raises(publish.PublishError, match="snapshot directory"):
+        publish.snapshot(cfg, directory / "state.json")
+    assert not (directory / "state.json").exists()
+
+
+def _a_regular_file(path: Path) -> None:
+    path.write_text("x")
+
+
+def _a_dangling_symlink(path: Path) -> None:
+    path.symlink_to(path.with_name("missing"))
+
+
+@pytest.mark.parametrize(
+    "make", [_a_regular_file, _a_dangling_symlink], ids=lambda f: f.__name__
+)
+def test_snapshot_exits_2_with_one_line_when_its_directory_is_not_one(
+    tmp_path: Path,
+    clean_env: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    make: Callable[[Path], None],
+) -> None:
+    for name in ("SSTATE_DIR", "DL_DIR", "BUILDSTATS_BASE"):
+        clean_env.setenv(name, str(tmp_path / name))
+    clean_env.setenv("LAMADIST_PUBLISH_MIRRORS", "m0:1:2")
+    directory = tmp_path / "lamadist-publish"
+    make(directory)
+    assert publish.main(["snapshot", "--state", str(directory / "state.json")]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("publish: snapshot directory"), err
+    assert len(err.splitlines()) == 1, err
+
+
+def _open_to_others(directory: Path, _env: pytest.MonkeyPatch) -> Path:
+    directory.chmod(0o750)
+    return directory
+
+
+def _owned_by_another_user(directory: Path, env: pytest.MonkeyPatch) -> Path:
+    uid = os.getuid() + 1
+    env.setattr(publish.os, "getuid", lambda: uid)
+    return directory
+
+
+def _a_symlink(directory: Path, _env: pytest.MonkeyPatch) -> Path:
+    link = directory.with_name("link")
+    link.symlink_to(directory)
+    return link
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_open_to_others, _owned_by_another_user, _a_symlink],
+    ids=lambda f: f.__name__,
+)
+def test_publish_skips_a_snapshot_whose_directory_is_not_private(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_rclone: type[_FakeRclone],
+    make: Callable[[Path, pytest.MonkeyPatch], Path],
+) -> None:
+    """The build runs as the same user, so this is a check, not a barrier."""
+    cfg = _config(tmp_path, ["m1.example.invalid:1:2"])
+    heads: list[str] = []
+    monkeypatch.setattr(publish, "fetch_text", lambda _u: _df_live(100 * GIB).decode())
+    monkeypatch.setattr(publish, "url_exists", lambda url: heads.append(url) or False)
+    state = tmp_path / "lamadist-publish" / "state.json"
+    publish.snapshot(cfg, state)
+    _touch(cfg.sstate_dir / "ab/sstate:n.tar.zst", b"n")
+    directory = make(state.parent, monkeypatch)
+    assert publish.publish(cfg, directory / "state.json") == "skipped"
+    out = capsys.readouterr().out
+    assert "::warning::" in out
+    assert "snapshot directory" in out
+    assert heads == []
+    assert fake_rclone.calls == []
+
+
+@pytest.mark.parametrize(
+    "make", [_open_to_others, _owned_by_another_user], ids=lambda f: f.__name__
+)
+def test_publish_checks_the_snapshot_directory_before_it_probes_the_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fake_rclone: type[_FakeRclone],
+    make: Callable[[Path, pytest.MonkeyPatch], Path],
+) -> None:
+    """A directory owned by another user or open to others, with a stat of
+    the state file that fails: the directory's own lstat names it first."""
+    cfg = _config(tmp_path, ["m1.example.invalid:1:2"])
+    state = tmp_path / "lamadist-publish" / "state.json"
+    publish.snapshot(cfg, state)
+    directory = make(state.parent, monkeypatch)
+    _pathlib_as_on_3_10(monkeypatch)
+    _stat_fails(monkeypatch, directory / "state.json", errno.EACCES)
+    assert publish.publish(cfg, directory / "state.json") == "skipped"
+    out = capsys.readouterr().out
+    assert "::warning::mirror publish skipped: the snapshot directory is" in out
+    assert fake_rclone.calls == []
+
+
 @pytest.mark.parametrize("job", ["build x86", "../up", "a/b", "x" * 101, ""])
 def test_a_job_id_that_cannot_name_a_remote_path_exits_2(
     job: str, tmp_path: Path, clean_env: pytest.MonkeyPatch
@@ -803,7 +998,8 @@ def test_publish_parses_under_the_builder_images_python_3_10() -> None:
 
     ``ast.parse`` with ``feature_version`` is best effort: it rejects some
     newer syntax, not all (a nested-quote f-string from 3.12 passes).
-    ruff's 3.10 target for this file is the proof.
+    ruff's 3.10 target for this file and the image's smoke step show that
+    it parses at the image's language level and starts.
     """
     source = Path(publish.__file__).read_text()
     ast.parse(source, filename=publish.__file__, feature_version=(3, 10))

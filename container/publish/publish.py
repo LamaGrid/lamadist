@@ -98,18 +98,19 @@ The step reports ``ok`` (every mirror took the upload), ``degraded``
 (some did), ``failed`` (none did, a cache directory could not be
 walked, or no temporary directory could be made; exit 1), or
 ``skipped`` (no snapshot to compare against, one that cannot be
-probed, or an unreadable one: a warning line, exit 0).  A
-cache directory that cannot be listed stops the walk, so it never reads
-as empty (one that does not exist holds nothing): ``snapshot`` then
-exits 2 with one line, as it does on any other OS error, and ``publish``
-reports ``failed`` and publishes nothing.  A tree deeper than the
-recursion limit stops the walk the same way, and in ``publish`` so does
-an OS error other than absence on a probe of this build's buildstats
-directory.  ``snapshot`` writes its file through a temporary file and
-an atomic rename.  With no LAMADIST_PUBLISH_MIRRORS neither step
-publishes, and ``publish`` prints a warning line when GITHUB_EVENT_NAME
-names an event other than ``pull_request``; with it unset, as in a run
-by hand, ``publish`` prints no warning line.
+probed, an unreadable one, or one in a directory that is not private:
+a warning line, exit 0).  A cache directory that cannot be
+listed stops the walk, so it never reads as empty (one that does not
+exist holds nothing): ``snapshot`` then exits 2 with one line, as it
+does on any other OS error, and ``publish`` reports ``failed`` and
+publishes nothing.  A tree deeper than the recursion limit stops the
+walk the same way, and in ``publish`` so does an OS error other than
+absence on a probe of this build's buildstats directory.  ``snapshot``
+writes its file through a temporary file and an atomic rename.  With no
+LAMADIST_PUBLISH_MIRRORS neither step publishes, and ``publish`` prints
+a warning line when GITHUB_EVENT_NAME names an event other than
+``pull_request``; with it unset, as in a run by hand, ``publish`` prints
+no warning line.
 
 Mirror addresses and ports are site values: the log and the step
 summary name mirrors by position, and rclone output is not printed.  A
@@ -117,7 +118,17 @@ malformed list entry exits 2 and is reported by position only.
 
 rclone runs from ``RCLONE``, never looked up through PATH.  Symlinks
 are never published, nor is a name with a control character or with
-no UTF-8 form.
+no UTF-8 form.  The builder image carries this script, root-owned, at
+/usr/local/lib/lamadist/publish.py, and CI runs it from there under
+``env -i``, never from the checkout.
+
+The snapshot goes in a directory of its own (the directory of
+``--state``).  ``snapshot`` creates it with mode 0700, and both actions
+refuse it unless it is a real directory, owned by this user, and closed
+to everyone else.  ``publish`` checks the directory, by an lstat of it
+alone, before it probes the state file, and reads a missing directory
+as no snapshot.  The build runs as the same user and cannot be kept
+from writing it, so this is a check, not a barrier.
 
 Environment, read only once LAMADIST_PUBLISH_MIRRORS lists a mirror
 (with no list, both actions print the no-mirror line and exit 0 first):
@@ -130,6 +141,15 @@ for ``publish``, LAMADIST_PUBLISH_USER and LAMADIST_PUBLISH_PASSWORD
 exits 2, without its value).  Optional: LAMADIST_PUBLISH_DEADLINE
 (whole seconds of at most 7 digits, 1800; anything else exits 2)
 and GITHUB_STEP_SUMMARY (a warning line when it cannot be written).
+The CI steps pass no LAMADIST_PUBLISH_DEADLINE through ``env -i``, so
+CI runs with 1800 seconds.
+
+With ``--secrets-stdin``, the three LAMADIST_PUBLISH_* inputs come only
+from standard input, as NUL-terminated ``NAME=VALUE`` records, and their
+environment values are ignored; malformed input exits 2.  CI passes
+them that way, so no command line that the step itself runs carries a
+secret.  Without the flag, as in a run by hand or a test, they come
+from the environment.
 """
 
 from __future__ import annotations
@@ -157,7 +177,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
-from typing import IO, Final, NoReturn
+from typing import IO, BinaryIO, Final, NoReturn
 
 # The only place publish runs rclone from; a function argument overrides
 # it (tests do, never the environment).
@@ -216,6 +236,10 @@ STATUS_TIME: Final = re.compile(
 )
 STATUS_TIME_FORMATS: Final = ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ")
 NONCE_BYTES: Final = 4
+# The publish inputs on standard input: a few short secrets.
+MAX_INPUT_BYTES: Final = 64 << 10
+# What private_dir_problem says of a directory it cannot lstat.
+DIRECTORY_MISSING: Final = "missing"
 
 
 class PublishError(Exception):
@@ -986,13 +1010,38 @@ def _stage_and_move(
         )
 
 
+def private_dir_problem(directory: Path) -> str:
+    """Why ``directory`` is not this user's private directory; "" when it is."""
+    try:
+        info = directory.lstat()
+    except OSError:
+        return DIRECTORY_MISSING
+    if not stat.S_ISDIR(info.st_mode):
+        return "not a directory"
+    if info.st_uid != os.getuid():
+        return "owned by another user"
+    if info.st_mode & 0o077:
+        return "open to other users"
+    return ""
+
+
 def snapshot(cfg: Config, state: Path) -> None:
     """Record the objects and buildstats runs that exist before the build.
 
+    The state file goes in a private directory, created here with mode 0700.
     A cache directory that cannot be listed, or an OS error (an unreadable
     BUILDSTATS_BASE, a full disk), is a PublishError: no snapshot is better
     than one that reads an unreadable cache as empty.
     """
+    try:
+        state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as err:
+        # A regular file or a dangling symlink at the path, for one.
+        problem = private_dir_problem(state.parent) or "not creatable"
+        raise PublishError(f"snapshot directory is {problem}") from err
+    problem = private_dir_problem(state.parent)
+    if problem:
+        raise PublishError(f"snapshot directory is {problem}")
     try:
         _write_snapshot(cfg, state)
     except OSError as err:
@@ -1229,6 +1278,17 @@ def publish(cfg: Config, state: Path, rclone: str = RCLONE) -> str:
     The deadline starts here, so the walk and the survey count against it.
     """
     deadline = time.monotonic() + cfg.deadline_s
+    # The directory first: its lstat needs no search of it, so when the
+    # lstat succeeds, a directory owned by another user or open to others
+    # is named as such, not as a failed probe of the state file.  With no
+    # directory, no snapshot was taken, and the state probe says so.
+    problem = private_dir_problem(state.parent)
+    if problem and problem != DIRECTORY_MISSING:
+        print(
+            f"::warning::mirror publish skipped: the snapshot directory is {problem},"
+            " so nothing was published"
+        )
+        return "skipped"
     problem = _state_problem(state)
     if problem:
         print(f"::warning::mirror publish skipped: {problem}, so nothing was published")
@@ -1324,24 +1384,72 @@ def main(argv: Sequence[str], rclone: str = RCLONE) -> int:
         signal.signal(signal.SIGTERM, previous)
 
 
+def read_inputs(stream: BinaryIO) -> dict[str, str]:
+    """The publish inputs, from NUL-terminated ``NAME=VALUE`` records.
+
+    Only the names in REQUIRED_INPUTS are accepted, each at most once.
+    An error that concerns one record names it by position, never by its
+    content.
+    """
+    data = stream.read(MAX_INPUT_BYTES + 1)
+    if len(data) > MAX_INPUT_BYTES:
+        raise PublishError("standard input is larger than the inputs can be")
+    if data and not data.endswith(b"\0"):
+        raise PublishError("standard input does not end with a NUL")
+    inputs: dict[str, str] = {}
+    for pos, record in enumerate(data.split(b"\0")[:-1], 1):
+        name, sep, value = record.partition(b"=")
+        key = name.decode("ascii", "replace")
+        if not sep or key not in REQUIRED_INPUTS or key in inputs:
+            raise PublishError(f"standard input record {pos} is not a new input")
+        try:
+            inputs[key] = value.decode()
+        except UnicodeDecodeError as err:
+            raise PublishError(f"standard input record {pos} is not UTF-8") from err
+    return inputs
+
+
+def environment(environ: Mapping[str, str], stdin: BinaryIO | None) -> dict[str, str]:
+    """The step's inputs: the environment, or with ``stdin`` the inputs from it.
+
+    With ``stdin``, the publish inputs come only from it, and their values in
+    the environment are ignored.
+    """
+    env = dict(environ)
+    if stdin is not None:
+        env = {k: v for k, v in env.items() if k not in REQUIRED_INPUTS}
+        env.update(read_inputs(stdin))
+    return env
+
+
 def _main(argv: Sequence[str], rclone: str) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "publish").splitlines()[0])
     parser.add_argument("action", choices=("snapshot", "publish"))
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument(
+        "--secrets-stdin",
+        action="store_true",
+        help="read the publish inputs from standard input, not the environment",
+    )
     args = parser.parse_args(argv)
-    if not os.environ.get("LAMADIST_PUBLISH_MIRRORS", "").strip():
+    try:
+        env = environment(os.environ, sys.stdin.buffer if args.secrets_stdin else None)
+    except PublishError as err:
+        print(f"publish: {err}", file=sys.stderr)
+        return 2
+    if not env.get("LAMADIST_PUBLISH_MIRRORS", "").strip():
         print("publish: no mirrors configured, nothing to do")
-        event = os.environ.get("GITHUB_EVENT_NAME", "")
+        event = env.get("GITHUB_EVENT_NAME", "")
         if args.action == "publish" and event not in ("", "pull_request"):
             print("::warning::no mirror list configured; nothing was published")
         return 0
     if args.action == "publish":
-        missing = [k for k in REQUIRED_INPUTS if not os.environ.get(k)]
+        missing = [k for k in REQUIRED_INPUTS if not env.get(k)]
         if missing:
             print(f"publish: missing inputs: {', '.join(missing)}", file=sys.stderr)
             return 2
     try:
-        cfg = Config.from_env(os.environ)
+        cfg = Config.from_env(env)
     except PublishError as err:
         print(f"publish: {err}", file=sys.stderr)
         return 2
