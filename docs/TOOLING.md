@@ -481,8 +481,10 @@ that mirror past the moves already done.  That failure is intended: the
 mirror misses objects, rather than the job running past the deadline.
 
 The steps are off until the `LAMADIST_PUBLISH_MIRRORS` secret lists a
-mirror: with no list, neither step publishes.  Before the list is set,
-the repository and the site must meet these conditions:
+mirror: with no list, neither step publishes.  Only a push to `main`
+runs them: a pull request or dispatch run of the workflow as written
+skips both.  Before the list is set, the repository and the site must
+meet these conditions:
 
 0. On a push to `main` with no list, both steps ran green and printed
    `publish: no mirrors configured, nothing to do`.  That run shows only
@@ -508,7 +510,18 @@ the repository and the site must meet these conditions:
    fork jobs cannot write; and a builder image tag that only `main`'s
    container build can write, since the steps trust the tools in it.  A
    fork job that writes the tool storage or a cache can put code or
-   objects next to the credential, and the mirrors inherit them.
+   objects next to the credential, and the mirrors inherit them.  The
+   caches must also be per job.  A build that publishes compiles every
+   object locally, and the mirrors must hold only locally compiled
+   objects, while a pull request build may compile on icecc helpers.
+   With shared caches, an object that a pull request build compiled on
+   a helper and wrote while a main build ran is new to that build's
+   snapshot, so that build publishes it; and a main build can build
+   new objects from a sysroot that a pull request build compiled on a
+   helper, so helper output reaches the mirrors inside them.  Shared
+   caches also keep the mirrors short of complete: a main build offers
+   only objects new since its own snapshot, so an object that a pull
+   request build wrote first is not offered.
 
 After the list is set, check the first publishing build: its snapshot
 step must exit 0, and its report must show the verdict, and an object

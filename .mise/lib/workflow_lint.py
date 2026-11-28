@@ -43,8 +43,12 @@ contributor controls.  This lint requires of every workflow:
   which is empty unless the event is a ``push`` to ``main``.  Any other
   expression is rejected.
 
-The lint holds these rules only when it runs: hk runs it as a local
-hook, and no CI job runs it yet.
+The lint does not govern the repository secrets a step names.  The CI
+mirror publish steps hold repository secrets and, in the workflow as
+written, run only on a push to ``main``; ``tests/ci`` checks that.  The
+lint and ``tests/ci`` hold these rules only when they run: hk runs the
+lint as a local hook, the tests run by hand, and no CI job runs either
+yet.
 
 Usage: workflow_lint.py WORKFLOW.yml...  (exit 1 on any problem)
 """

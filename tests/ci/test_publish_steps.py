@@ -18,6 +18,9 @@ image, by absolute path: no mise, no PATH lookup.  The scan holds:
 - each workflow's decoded job names to be the ones its line reader
   finds, so no job hides from the text checks on a quoted or commented
   key line;
+- each of these steps to run only on a push to main, so a pull request
+  or dispatch run of the workflow as written skips them, and they never
+  receive the publish secrets there;
 - each job that publishes to a task isolation check before its publish
   step, run unless the job was cancelled, with its whole key set pinned
   (name, id, if, and run, and nothing else, in the text and decoded),
@@ -27,16 +30,16 @@ image, by absolute path: no mise, no PATH lookup.  The scan holds:
   workflow level;
 - each job that publishes to exactly the builder image, with no
   container options;
-- each job that publishes to compile locally whenever a mirror list is
-  set: its step named Build pins LAMADIST_ICECC_LOCAL_ONLY in its env,
-  and its decoded run is main's build command (only the BSP, the CI
-  flags, and ``--icecc`` vary); in its other steps, no run text names
-  build and either mise or the task directory, a decoded run line names
-  mise or the task directory only to start ovmf-vars or test by name,
-  a run line that starts the build task with ``--icecc``,
-  ``--icecc=VALUE``, ``-I``, or a usage_icecc value in the env needs
-  the pin too, and no run names LAMADIST_ICECC_LOCAL_ONLY or
-  usage_icecc, in the text or decoded.
+- each job that publishes to compile locally on every run outside a
+  pull request, a push to main included: its step named Build pins
+  LAMADIST_ICECC_LOCAL_ONLY in its env, and its decoded run is main's
+  build command (only the BSP, the CI flags, and ``--icecc`` vary); in
+  its other steps, no run text names build and either mise or the task
+  directory, a decoded run line names mise or the task directory only
+  to start ovmf-vars or test by name, a run line that starts the build
+  task with ``--icecc``, ``--icecc=VALUE``, ``-I``, or a usage_icecc
+  value in the env needs the pin too, and no run names
+  LAMADIST_ICECC_LOCAL_ONLY or usage_icecc, in the text or decoded.
 
 The scan checks the workflow as written and does not prove that a
 hostile edit cannot slip past it; the lint and review carry the rest.
@@ -77,8 +80,9 @@ COMMAND = (
     'publish-state.json"'
 )
 # Any mention of the publish secrets (the secret name, an env name).  Outside
-# the four publish steps, only a presence test may mention one: the build
-# uses the mirror list's presence to compile locally and passes no value.
+# the four publish steps, the scan still lets a presence test
+# (``secrets.NAME != ''``) mention one, but no step of the workflows has one:
+# the build compiles locally by main's expression, with no presence test.
 # Secret names are case-insensitive in expressions, so every scan is too.
 CREDENTIAL = re.compile(r"LAMADIST_PUBLISH", re.IGNORECASE)
 PRESENCE = re.compile(
@@ -116,15 +120,23 @@ ISOLATION = {
     "if": ISOLATION_IF,
     "run": ISOLATION_RUN,
 }
+# Only a push to main publishes: a pull request or dispatch run of this
+# workflow skips both steps, so they never receive the publish secrets there.
+MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+SNAPSHOT_IF = f"${{{{ {MAIN_PUSH} }}}}"
 # The publish step runs on success and on a build failure, never after a
 # cancellation, and only when the job's task isolation check succeeded.
-PUBLISH_IF = f"${{{{ !cancelled() && steps.{ISOLATION_ID}.outcome == 'success' }}}}"
+PUBLISH_IF = (
+    f"${{{{ !cancelled() && steps.{ISOLATION_ID}.outcome == 'success'"
+    f" && {MAIN_PUSH} }}}}"
+)
 # The publish if without its isolation term.
-SHORT_IF = "${{ !cancelled() }}"
+SHORT_IF = f"${{{{ !cancelled() && {MAIN_PUSH} }}}}"
 # Every key of each step, with its exact value; env and run are checked apart.
 FIELDS = {
     "snapshot": {
         "name": "Publish snapshot",
+        "if": SNAPSHOT_IF,
         "continue-on-error": "true",
         "timeout-minutes": "15",
     },
@@ -148,11 +160,9 @@ BUILD_TASK = re.compile(r"\bmise\s+run\s+build\b|\.mise/tasks/build\b")
 NAMES_MISE = re.compile(r"(?<![\w-])mise(?![\w-])|\.mise/tasks\b", re.IGNORECASE)
 NAMES_BUILD = re.compile(r"build", re.IGNORECASE)
 ICECC_OPTION = re.compile(r"--icecc(=.*)?|-[A-Za-z]*I[A-Za-z]*")
-# A build that publishes compiles locally whenever a mirror list is set.
-LOCAL_ONLY = (
-    "${{ (github.event_name != 'pull_request'"
-    f" || secrets.{MIRRORS} != '') && '1' || '' }}}}"
-)
+# A build that can publish (a push to main) compiles locally: every build
+# outside a pull request does.
+LOCAL_ONLY = "${{ github.event_name != 'pull_request' && '1' || '' }}"
 
 
 def _strip(text: str) -> list[str]:
@@ -810,7 +820,7 @@ MUTATIONS: dict[str, Callable[[str], str]] = {
     # A publishing build that compiles remotely.  The qemuarm64 mutations
     # that enable icecc also delete that job's local-only switch.
     "local_only_reverted": _replace(
-        f"\n            || secrets.{MIRRORS} != '')", ")", 2
+        LOCAL_ONLY, "${{ github.event_name == 'workflow_dispatch' && '1' || '' }}", 2
     ),
     "icecc_on_qemuarm64": lambda text: _replace(
         "run: mise run build --bsp qemuarm64 --ci --qa\n",
@@ -879,6 +889,15 @@ MUTATIONS: dict[str, Callable[[str], str]] = {
     ),
     "isolation_deleted_and_if_shortened_qemuarm64": lambda text: _delete_isolation(
         text, "build-qemuarm64", shorten=True
+    ),
+    # Publishing outside a push to main.
+    "publish_main_gate_dropped": _replace(f" && {MAIN_PUSH} }}}}", " }}", 2),
+    "publish_on_any_main_event": _replace(
+        f"&& {MAIN_PUSH} }}}}", "&& github.ref == 'refs/heads/main' }}", 2
+    ),
+    "snapshot_main_gate_dropped": _replace(f"        if: {SNAPSHOT_IF}\n", "", 2),
+    "snapshot_on_pull_request": _replace(
+        f"if: {SNAPSHOT_IF}", "if: ${{ github.event_name != 'workflow_dispatch' }}", 2
     ),
     "isolation_after_publish": lambda text: _move_isolation_after_publish(text),
     # The order snapshot, Build, isolation check, publish: any other order
@@ -1010,6 +1029,15 @@ MUTATION_REASONS = {
     "local_only_reassigned_in_a_run": NAMES_ICECC,
     "usage_icecc_set_in_a_run": NAMES_ICECC,
 }
+# The push-to-main gate's mutations.
+MUTATION_REASONS.update(
+    {
+        "publish_main_gate_dropped": PUBLISH_IF_TEXT,
+        "publish_on_any_main_event": PUBLISH_IF_TEXT,
+        "snapshot_main_gate_dropped": "snapshot step if is not",
+        "snapshot_on_pull_request": "snapshot step if is not",
+    }
+)
 
 
 def _job_span(text: str, job: str) -> tuple[int, int]:
@@ -1597,6 +1625,7 @@ def test_a_comment_does_not_trip_the_scan(tmp_path: Path) -> None:
         ("snapshot", "shell", "bash {0}"),
         ("snapshot", "continue-on-error", False),
         ("snapshot", "timeout-minutes", 600),
+        ("snapshot", "if", "${{ always() }}"),
     ],
 )
 def test_a_decoded_publish_step_must_hold_every_pinned_value(
