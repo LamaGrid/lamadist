@@ -13,7 +13,7 @@ gitversion = "6.6.0"
 hadolint = "latest"
 hk = "latest"
 pkl = "latest"
-# Mirror publish step (.mise/lib/publish.py), for tests.
+# Mirror publish step (container/publish/publish.py), for tests.
 rclone = "1.76.0"
 shellcheck = "latest"
 uv = "latest"

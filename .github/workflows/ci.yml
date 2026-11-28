@@ -231,7 +231,18 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
-        run: /usr/bin/python3 -I .mise/lib/publish.py snapshot --state "${RUNNER_TEMP}/publish-state.json"
+        run: >-
+          builtin printf '%s\0'
+          "LAMADIST_PUBLISH_MIRRORS=${LAMADIST_PUBLISH_MIRRORS}"
+          | /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          GITHUB_RUN_ID="${GITHUB_RUN_ID}"
+          GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT}"
+          GITHUB_JOB="${GITHUB_JOB}"
+          SSTATE_DIR=/__w/_sstate
+          DL_DIR=/__w/_downloads
+          BUILDSTATS_BASE=/__w/_buildstats
+          /usr/bin/python3 -I /usr/local/lib/lamadist/publish.py snapshot --secrets-stdin
+          --state "${RUNNER_TEMP}/publish/state.json"
         env:
           LAMADIST_PUBLISH_MIRRORS: ${{ secrets.LAMADIST_PUBLISH_MIRRORS }}
 
@@ -299,7 +310,35 @@ jobs:
         continue-on-error: true
         timeout-minutes: 35
         shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
-        run: /usr/bin/python3 -I .mise/lib/publish.py publish --state "${RUNNER_TEMP}/publish-state.json"
+        # The publish.py baked into the image, not the checkout's, under
+        # env -i.  The secrets reach it on standard input from bash's
+        # builtin printf, so no command line that this step itself runs
+        # carries them; the runner's own hook wrapper may (see
+        # docs/TOOLING.md).  bash expands the three secret values from
+        # this step's env, and GitHub's own GITHUB_* and RUNNER_TEMP
+        # variables.  GitHub documents its default variables as not
+        # overwritable; whether that covers a GITHUB_ENV line here was
+        # not checked.  The cache paths are literals.  So, if that holds,
+        # no other variable that build code appends to GITHUB_ENV reaches
+        # publish.py or rclone.  This step's own bash and env still start
+        # with the job environment.
+        # The snapshot steps run the same way.
+        run: >-
+          builtin printf '%s\0'
+          "LAMADIST_PUBLISH_MIRRORS=${LAMADIST_PUBLISH_MIRRORS}"
+          "LAMADIST_PUBLISH_USER=${LAMADIST_PUBLISH_USER}"
+          "LAMADIST_PUBLISH_PASSWORD=${LAMADIST_PUBLISH_PASSWORD}"
+          | /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          GITHUB_RUN_ID="${GITHUB_RUN_ID}"
+          GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT}"
+          GITHUB_JOB="${GITHUB_JOB}"
+          GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME}"
+          GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY}"
+          SSTATE_DIR=/__w/_sstate
+          DL_DIR=/__w/_downloads
+          BUILDSTATS_BASE=/__w/_buildstats
+          /usr/bin/python3 -I /usr/local/lib/lamadist/publish.py publish --secrets-stdin
+          --state "${RUNNER_TEMP}/publish/state.json"
         env:
           LAMADIST_PUBLISH_MIRRORS: ${{ secrets.LAMADIST_PUBLISH_MIRRORS }}
           LAMADIST_PUBLISH_USER: ${{ secrets.LAMADIST_PUBLISH_USER }}
@@ -353,7 +392,18 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
-        run: /usr/bin/python3 -I .mise/lib/publish.py snapshot --state "${RUNNER_TEMP}/publish-state.json"
+        run: >-
+          builtin printf '%s\0'
+          "LAMADIST_PUBLISH_MIRRORS=${LAMADIST_PUBLISH_MIRRORS}"
+          | /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          GITHUB_RUN_ID="${GITHUB_RUN_ID}"
+          GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT}"
+          GITHUB_JOB="${GITHUB_JOB}"
+          SSTATE_DIR=/__w/_sstate
+          DL_DIR=/__w/_downloads
+          BUILDSTATS_BASE=/__w/_buildstats
+          /usr/bin/python3 -I /usr/local/lib/lamadist/publish.py snapshot --secrets-stdin
+          --state "${RUNNER_TEMP}/publish/state.json"
         env:
           LAMADIST_PUBLISH_MIRRORS: ${{ secrets.LAMADIST_PUBLISH_MIRRORS }}
 
@@ -392,7 +442,22 @@ jobs:
         continue-on-error: true
         timeout-minutes: 35
         shell: /usr/bin/bash --noprofile --norc -p -eo pipefail {0}
-        run: /usr/bin/python3 -I .mise/lib/publish.py publish --state "${RUNNER_TEMP}/publish-state.json"
+        run: >-
+          builtin printf '%s\0'
+          "LAMADIST_PUBLISH_MIRRORS=${LAMADIST_PUBLISH_MIRRORS}"
+          "LAMADIST_PUBLISH_USER=${LAMADIST_PUBLISH_USER}"
+          "LAMADIST_PUBLISH_PASSWORD=${LAMADIST_PUBLISH_PASSWORD}"
+          | /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          GITHUB_RUN_ID="${GITHUB_RUN_ID}"
+          GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT}"
+          GITHUB_JOB="${GITHUB_JOB}"
+          GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME}"
+          GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY}"
+          SSTATE_DIR=/__w/_sstate
+          DL_DIR=/__w/_downloads
+          BUILDSTATS_BASE=/__w/_buildstats
+          /usr/bin/python3 -I /usr/local/lib/lamadist/publish.py publish --secrets-stdin
+          --state "${RUNNER_TEMP}/publish/state.json"
         env:
           LAMADIST_PUBLISH_MIRRORS: ${{ secrets.LAMADIST_PUBLISH_MIRRORS }}
           LAMADIST_PUBLISH_USER: ${{ secrets.LAMADIST_PUBLISH_USER }}

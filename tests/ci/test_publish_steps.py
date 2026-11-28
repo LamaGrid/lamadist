@@ -3,11 +3,21 @@
 
 The publish step holds the mirror credential and list, and the snapshot
 step holds the list.  They must run only tools baked into the builder
-image, by absolute path: no mise, no PATH lookup.  The scan holds:
+image, by absolute path: no mise, no PATH lookup, and no script from the
+workspace.  The scan holds:
 
 - each of these steps to an exact shell, an exact command, an exact set
   of keys with exact values (in the text and decoded), and an env of
   exactly its own secrets;
+- each of these steps to run the publish.py baked into the image under
+  env -i, with an explicit environment whose cache paths are literals
+  equal to the workflow's env, and no step to run a publish.py from
+  anywhere else;
+- each of these steps to hand its secrets to publish.py on standard
+  input, from bash's builtin printf, and no part of its run but that
+  printf to name a secret, so no command line that the step itself runs
+  (env's or python's) carries one; the runner's own hook wrapper is out
+  of its reach;
 - every other place to no publish secret, in any letter case, except a
   presence test, and every expression of every workflow (each ``${{ }}``,
   each if value, and the whole of any key or value that holds ``${{``,
@@ -43,10 +53,16 @@ image, by absolute path: no mise, no PATH lookup.  The scan holds:
 
 The scan checks the workflow as written and does not prove that a
 hostile edit cannot slip past it; the lint and review carry the rest.
-It does not hold what earlier steps do to the environment of these steps
-(an earlier step that writes GITHUB_ENV, for one).  The allowlist reads
-the workflow text; the decoded scan needs PyYAML, from the hashed test
-requirements, and fails rather than skips in CI without it.
+
+env -i, the literal cache paths, and GitHub's own GITHUB_* values keep
+any variable but the step's own secrets that an earlier step appends to
+GITHUB_ENV out of publish.py and rclone, if a GITHUB_ENV line cannot
+overwrite those values: GitHub documents its default variables as not
+overwritable, and whether that covers a GITHUB_ENV line here was not
+checked.  The step's own bash and env start with that environment.
+The allowlist reads the workflow text; the decoded scan needs PyYAML,
+from the hashed test requirements, and fails rather than skips in CI
+without it.
 """
 
 from __future__ import annotations
@@ -70,15 +86,57 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 CI_NAME = "ci.yml"
-SCRIPT = ".mise/lib/publish.py"
+# Any step that names the publish script is a publish step.
+SCRIPT = "publish.py"
+# Where the builder image installs it, root-owned and read-only to the build.
+BAKED = "/usr/local/lib/lamadist/publish.py"
+SOURCE = ROOT / "container" / "publish" / "publish.py"
 SHELL = "/usr/bin/bash --noprofile --norc -p -eo pipefail {0}"
 # The four publish steps set it, and the shell mutations change only those
 # steps, so a change to another job's shell line leaves them as they are.
 PUBLISH_STEPS = 4
-COMMAND = (
-    '/usr/bin/python3 -I .mise/lib/publish.py {action} --state "${{RUNNER_TEMP}}/'
-    'publish-state.json"'
-)
+SYSTEM_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+STATE = '"${RUNNER_TEMP}/publish/state.json"'
+# The cache paths go to python as literals, equal to the workflow's env, so
+# no variable that build code can change (a GITHUB_ENV line) sets them.
+CACHE_PATHS = {
+    "SSTATE_DIR": "/__w/_sstate",
+    "DL_DIR": "/__w/_downloads",
+    "BUILDSTATS_BASE": "/__w/_buildstats",
+}
+# GitHub's own variables, expanded by the step's bash.  GitHub documents its
+# default variables as not overwritable; whether that covers a GITHUB_ENV
+# line here was not checked.
+GITHUB_VARS = {
+    "snapshot": ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"),
+    "publish": (
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_JOB",
+        "GITHUB_EVENT_NAME",
+        "GITHUB_STEP_SUMMARY",
+    ),
+}
+# The step's secrets, as NUL-terminated NAME=VALUE records on python's
+# standard input.  printf is bash's builtin, so no process that the step
+# starts carries them in its command line.
+PRINTF = "builtin printf '%s\\0'"
+STDIN_FLAG = "--secrets-stdin"
+
+
+def command(action: str) -> list[str]:
+    """The lines of a step's folded run block."""
+    return [
+        PRINTF,
+        *(f'"{key}=${{{key}}}"' for key in SECRETS[action]),
+        f"| /usr/bin/env -i PATH={SYSTEM_PATH}",
+        *(f'{key}="${{{key}}}"' for key in GITHUB_VARS[action]),
+        *(f"{key}={value}" for key, value in CACHE_PATHS.items()),
+        f"/usr/bin/python3 -I {BAKED} {action} {STDIN_FLAG}",
+        f"--state {STATE}",
+    ]
+
+
 # Any mention of the publish secrets (the secret name, an env name).  Outside
 # the four publish steps, the scan still lets a presence test
 # (``secrets.NAME != ''``) mention one, but no step of the workflows has one:
@@ -310,8 +368,8 @@ def _decoded(node: object) -> Iterator[str]:
 
 
 def _decoded_run(action: str) -> str:
-    """A publish step's run, as YAML decodes it."""
-    return COMMAND.format(action=action)
+    """A publish step's run, as YAML decodes it: the folded lines, joined."""
+    return " ".join(command(action))
 
 
 def _as_text(value: object) -> str:
@@ -437,6 +495,16 @@ def _publish_steps(job: list[str]) -> list[list[str]]:
     return [s for s in _steps(job) if SCRIPT in "\n".join(s)]
 
 
+def _workspace_script_violations(lines: list[str]) -> list[str]:
+    """Find a run that names a publish.py other than the baked one."""
+    return [
+        f"runs a publish.py other than {BAKED}: {word}"
+        for run in _run_lines(lines)
+        for word in run.split()
+        if SCRIPT in word and word.strip("'\"") != BAKED
+    ]
+
+
 def _fields(step: list[str]) -> dict[str, str]:
     """The step's own keys and their inline values (a block value reads as is)."""
     pattern = re.compile(r"^      (?:- |  )([\w-]+):\s*(.*?)\s*$")
@@ -467,6 +535,27 @@ def _env(step: list[str]) -> dict[str, str]:
     return {k: " ".join(v.removeprefix(">-").split()) for k, v in env.items()}
 
 
+# A secret in a run: its name, or a secrets expression.
+SECRET_TEXT = re.compile(r"LAMADIST_PUBLISH|\$\{\{\s*secrets\b", re.IGNORECASE)
+
+
+def _argv_violations(run: list[str]) -> list[str]:
+    """Find a secret on a command line: anywhere in a run but bash's printf.
+
+    The folded run is one command line.  Each part of its pipeline but the
+    builtin printf starts a process (env, then python), so a secret named or
+    expanded there would be in that process's argv.
+    """
+    parts = re.split(r"(?<!\|)\|(?!\|)", " ".join(run))
+    return [
+        f"puts a secret on a command line: {part.split()[0]}"
+        for part in parts
+        if part.split()
+        and not part.strip().startswith("builtin printf ")
+        and SECRET_TEXT.search(part)
+    ]
+
+
 def _step_violations(name: str, step: list[str]) -> list[str]:
     found: list[str] = []
     text = "\n".join(step)
@@ -475,10 +564,11 @@ def _step_violations(name: str, step: list[str]) -> list[str]:
         return [f"{name}: a publish step has an unexpected name"]
     if _values(step, "shell") != [SHELL]:
         found.append(f"{name}: {action} step shell is not the pinned shell")
-    if _run_lines(step) != [COMMAND.format(action=action)]:
+    if _values(step, "run") != [">-"] or _run_lines(step) != command(action):
         found.append(f"{name}: {action} step run is not the pinned command")
     if [r for r in _run_lines(step) if MISE_CALL.search(r)]:
         found.append(f"{name}: {action} step runs mise")
+    found += [f"{name}: {action} step {v}" for v in _argv_violations(_run_lines(step))]
     fields = _fields(step)
     wanted = FIELDS[action]
     allowed = set(wanted) | COMMON_KEYS | ({"if"} if action == "publish" else set())
@@ -771,6 +861,7 @@ def violations(workflows: Path) -> list[str]:
         doc = yaml.safe_load(path.read_text())
         found += [f"{path.name} {v}" for v in _decoded_violations(doc)]
         found += [f"{path.name} {v}" for v in _job_name_violations(doc, lines)]
+        found += [f"{path.name} {v}" for v in _workspace_script_violations(lines)]
         for name, job in _jobs(lines).items():
             publish = _publish_steps(job)
             count += len(publish)
@@ -790,8 +881,7 @@ def _replace(old: str, new: str, count: int = 1) -> Callable[[str], str]:
     return mutate
 
 
-PUBLISH = COMMAND.format(action="publish")
-SNAPSHOT = COMMAND.format(action="snapshot")
+RUN_PYTHON = f"          /usr/bin/python3 -I {BAKED}"
 PASSWORD_ENV = (
     "          LAMADIST_PUBLISH_PASSWORD: ${{ secrets.LAMADIST_PUBLISH_PASSWORD }}"
 )
@@ -801,13 +891,61 @@ X86_64_BUILD = (
 )
 MUTATIONS: dict[str, Callable[[str], str]] = {
     "mise_exec_publish": _replace(
-        f"run: {PUBLISH}", f"run: mise exec -- {PUBLISH[len('/usr/bin/') :]}", 2
+        f"{RUN_PYTHON} publish", f"          mise exec -- python3 -I {BAKED} publish", 2
     ),
     "python_relative": _replace(
-        f"run: {SNAPSHOT}", f"run: {SNAPSHOT[len('/usr/bin/') :]}", 2
+        f"{RUN_PYTHON} snapshot", f"          python3 -I {BAKED} snapshot", 2
     ),
     "python_without_isolation": _replace(
-        f"run: {PUBLISH}", f"run: {PUBLISH.replace(' -I', '')}", 2
+        f"{RUN_PYTHON} publish", f"          /usr/bin/python3 {BAKED} publish", 2
+    ),
+    # The script from the checkout, or the environment not cleared.
+    "script_from_checkout": _replace(BAKED, "container/publish/publish.py", 4),
+    "script_from_workspace_path": _replace(
+        BAKED, "${GITHUB_WORKSPACE}/container/publish/publish.py", 4
+    ),
+    "script_from_old_path": _replace(BAKED, ".mise/lib/publish.py", 4),
+    "env_not_cleared": _replace("/usr/bin/env -i PATH=", "/usr/bin/env PATH=", 4),
+    "env_relative": _replace("/usr/bin/env -i PATH=", "env -i PATH=", 4),
+    "path_inherited": _replace(f"PATH={SYSTEM_PATH}", 'PATH="${PATH}"', 4),
+    "extra_variable_passed": _replace(
+        '          GITHUB_JOB="${GITHUB_JOB}"\n',
+        '          GITHUB_JOB="${GITHUB_JOB}"\n          LD_PRELOAD="${LD_PRELOAD}"\n',
+        4,
+    ),
+    # The cache paths from a variable that GITHUB_ENV can set.
+    "cache_path_from_a_variable": _replace(
+        "          SSTATE_DIR=/__w/_sstate\n",
+        '          SSTATE_DIR="${SSTATE_DIR}"\n',
+        4,
+    ),
+    "home_passed": _replace(
+        f"          | /usr/bin/env -i PATH={SYSTEM_PATH}\n",
+        f'          | /usr/bin/env -i PATH={SYSTEM_PATH}\n          HOME="${{HOME}}"\n',
+        4,
+    ),
+    # A secret on a command line, or not on standard input.
+    "password_on_env_argv": _replace(
+        f"          | /usr/bin/env -i PATH={SYSTEM_PATH}\n          GITHUB_RUN_ID",
+        f"          | /usr/bin/env -i PATH={SYSTEM_PATH}\n"
+        '          LAMADIST_PUBLISH_PASSWORD="${LAMADIST_PUBLISH_PASSWORD}"\n'
+        "          GITHUB_RUN_ID",
+        4,
+    ),
+    "secret_expression_on_python_argv": _replace(
+        f" {STDIN_FLAG}\n",
+        f" {STDIN_FLAG} ${{{{ secrets.LAMADIST_PUBLISH_USER }}}}\n",
+        4,
+    ),
+    "printf_not_the_builtin": _replace(PRINTF, "/usr/bin/printf '%s\\0'", 4),
+    "stdin_flag_dropped": _replace(f" {STDIN_FLAG}\n", "\n", 4),
+    "state_outside_its_directory": _replace(
+        "/publish/state.json", "/publish-state.json", 4
+    ),
+    "run_not_folded": _replace(
+        f"        run: >-\n          {PRINTF}",
+        f"        run: |\n          {PRINTF}",
+        4,
     ),
     "shell_dropped": lambda text: _in_publish_steps(
         text, f"        shell: {SHELL}\n", ""
@@ -816,7 +954,9 @@ MUTATIONS: dict[str, Callable[[str], str]] = {
         text, SHELL, "bash -eo pipefail {0}"
     ),
     "shell_without_p": lambda text: _in_publish_steps(text, " -p -eo", " -eo"),
-    "other_script": _replace(f"run: {SNAPSHOT}", f"run: {SNAPSHOT} && /bin/true", 2),
+    "other_script": _replace(
+        f"--state {STATE}\n", f"--state {STATE} && /bin/true\n", 4
+    ),
     # A publishing build that compiles remotely.  The qemuarm64 mutations
     # that enable icecc also delete that job's local-only switch.
     "local_only_reverted": _replace(
@@ -1520,6 +1660,30 @@ def test_the_real_workflows_pass_the_scan() -> None:
     assert violations(WORKFLOWS) == []
 
 
+# The baked script's mutations.
+OTHER_SCRIPT = "runs a publish.py other than"
+ON_ENV_ARGV = "puts a secret on a command line: /usr/bin/env"
+MUTATION_REASONS.update(
+    {
+        "script_from_checkout": OTHER_SCRIPT,
+        "script_from_workspace_path": OTHER_SCRIPT,
+        "script_from_old_path": OTHER_SCRIPT,
+        "env_not_cleared": f"publish step {RUN}",
+        "env_relative": f"publish step {RUN}",
+        "path_inherited": f"publish step {RUN}",
+        "extra_variable_passed": f"publish step {RUN}",
+        "cache_path_from_a_variable": f"publish step {RUN}",
+        "home_passed": f"publish step {RUN}",
+        "password_on_env_argv": ON_ENV_ARGV,
+        "secret_expression_on_python_argv": ON_ENV_ARGV,
+        "printf_not_the_builtin": "puts a secret on a command line: /usr/bin/printf",
+        "stdin_flag_dropped": f"publish step {RUN}",
+        "state_outside_its_directory": f"publish step {RUN}",
+        "run_not_folded": f"publish step {RUN}",
+    }
+)
+
+
 @pytest.mark.parametrize("name", sorted(MUTATIONS))
 def test_a_mutated_ci_workflow_is_rejected(tmp_path: Path, name: str) -> None:
     target = _copy_workflows(tmp_path)
@@ -1656,9 +1820,9 @@ def test_the_pinned_shell_ignores_bash_env(tmp_path: Path, action: str) -> None:
     hook = tmp_path / "hook"
     hook.write_text(f'echo "$X" >> "{tmp_path}/marker"\n')
     script = tmp_path / "step.sh"
-    script.write_text(
-        _run_lines(step)[0].replace("${RUNNER_TEMP}", str(tmp_path)) + "\n"
-    )
+    # The folded block is one command line; the image's script is the source.
+    line = " ".join(_run_lines(step)).replace(BAKED, str(SOURCE))
+    script.write_text(line.replace("${RUNNER_TEMP}", str(tmp_path)) + "\n")
     done = subprocess.run(
         [a.replace("{0}", str(script)) for a in shlex.split(shell)],
         cwd=ROOT,
@@ -1669,3 +1833,42 @@ def test_the_pinned_shell_ignores_bash_env(tmp_path: Path, action: str) -> None:
     )
     assert done.returncode == 0, done.stderr
     assert not (tmp_path / "marker").exists()
+
+
+def test_the_cache_paths_are_the_workflows_own_values() -> None:
+    doc = _yaml().safe_load((WORKFLOWS / CI_NAME).read_text())
+    assert {key: doc["env"][key] for key in CACHE_PATHS} == CACHE_PATHS
+
+
+@pytest.mark.parametrize("action", ["snapshot", "publish"])
+def test_the_step_hands_its_secrets_to_publish_on_standard_input(
+    tmp_path: Path, action: str
+) -> None:
+    """Run each step with its secrets set: env -i clears them, stdin carries them."""
+    ci = _jobs(_strip((WORKFLOWS / CI_NAME).read_text()))["build-x86-64"]
+    step = _step_named(ci, action)
+    shell = _values(step, "shell")[0]
+    script = tmp_path / "step.sh"
+    line = " ".join(_run_lines(step)).replace(BAKED, str(SOURCE))
+    script.write_text(line.replace("${RUNNER_TEMP}", str(tmp_path)) + "\n")
+    secrets = dict.fromkeys(SECRETS[action], "1")
+    secrets[MIRRORS] = "m1.example.invalid:1:2"
+    done = subprocess.run(
+        [a.replace("{0}", str(script)) for a in shlex.split(shell)],
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin",
+            "GITHUB_RUN_ID": "9",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_JOB": "build-x86-64",
+            **secrets,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    if action == "snapshot":
+        assert (tmp_path / "publish" / "state.json").is_file()
+    else:
+        assert "no snapshot to compare against" in done.stdout

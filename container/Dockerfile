@@ -145,13 +145,19 @@ COPY --from=openssh /usr/src/openssh/scp /usr/local/bin/scp
 # the publish step runs it from.  Nothing else in the image provides it.
 COPY --from=rclone /usr/src/rclone/rclone /usr/local/bin/rclone
 
+# The CI publish steps run publish.py from this path, never from the
+# checkout, so build code cannot rewrite the script they run.  It and its
+# directory belong to root; the builder can only read it.
+COPY --chmod=0644 publish/publish.py /usr/local/lib/lamadist/publish.py
+
 USER builder
 WORKDIR /home/builder
 
 # Smoke step: run the baked tools once, as the user the jobs run, so an
 # image whose tools cannot start fails its own build.  No test before
 # this step runs them in the image.
-RUN /usr/local/bin/rclone version >/dev/null
+RUN /usr/local/bin/rclone version >/dev/null &&\
+  /usr/bin/python3 -I /usr/local/lib/lamadist/publish.py --help >/dev/null
 
 # -r 2:15: rewrite SIGINT to SIGTERM so a Ctrl-C on the host shuts
 # kas and bitbake down cleanly instead of leaving them mid-interrupt.

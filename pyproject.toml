@@ -4,8 +4,13 @@
 # conftest.py, so the type checker needs the same path.
 
 [tool.pyright]
-extraPaths = [".mise/lib"]
+extraPaths = [".mise/lib", "container/publish"]
 pythonVersion = "3.14"
+
+# publish.py runs under the builder image's Python 3.10.
+[[tool.pyright.executionEnvironments]]
+root = "container/publish"
+pythonVersion = "3.10"
 
 [tool.ruff]
 target-version = "py314"
@@ -14,6 +19,6 @@ target-version = "py314"
 # Format it only with this target: at py314, ruff format rewrites
 # `except (A, B):` as `except A, B:`, a syntax error on 3.10.
 [tool.ruff.per-file-target-version]
-".mise/lib/publish.py" = "py310"
+"container/publish/publish.py" = "py310"
 # Its tests keep to Python 3.10 too.
 "tests/publish/*.py" = "py310"
