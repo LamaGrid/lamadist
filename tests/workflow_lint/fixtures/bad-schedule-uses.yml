@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Must fail the trigger lint: a job in a scheduled workflow calls a
+# reusable workflow.  The lint reads only this file, so it cannot see
+# the secrets the called workflow may inherit.
+---
+name: bad-schedule-uses
+on:
+  schedule:
+    - cron: '17 3 * * 6'
+jobs:
+  build:
+    uses: ./.github/workflows/x.yml

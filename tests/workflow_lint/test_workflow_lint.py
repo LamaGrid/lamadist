@@ -2,9 +2,10 @@
 """Tests for the workflow trigger lint (workflow_lint.py).
 
 The lint keeps secrets away from code an outside contributor controls:
-only push (main and tags), pull_request, and workflow_dispatch may
-trigger a workflow, and a job that names the publishing environment
-must stay out of pull_request runs.
+only push (main and tags), pull_request, schedule, and
+workflow_dispatch may trigger a workflow, a job that names the
+publishing environment must stay out of pull_request runs, and no job
+in a scheduled workflow may name an environment.
 """
 
 from __future__ import annotations
@@ -38,7 +39,13 @@ import workflow_lint
 
 
 @pytest.mark.parametrize(
-    "fixture", ["good.yml", "good-tags-only.yml", "good-environment-canonical.yml"]
+    "fixture",
+    [
+        "good.yml",
+        "good-tags-only.yml",
+        "good-environment-canonical.yml",
+        "good-schedule.yml",
+    ],
 )
 def test_a_workflow_with_only_allowed_triggers_passes(fixture: str) -> None:
     assert workflow_lint.lint_file(FIXTURES / fixture) == []
@@ -71,6 +78,11 @@ def test_a_workflow_with_only_allowed_triggers_passes(fixture: str) -> None:
         ("bad-jobs-not-a-mapping.yml", "jobs is not a mapping"),
         ("bad-byte-order-mark-mid-file.yml", "holds U+FEFF after the start"),
         ("bad-merge-key.yml", "found a merge key"),
+        ("bad-schedule-environment.yml", "names an environment"),
+        (
+            "bad-schedule-uses.yml",
+            "job 'build' calls a reusable workflow and the workflow runs on schedule",
+        ),
     ],
 )
 def test_each_negative_fixture_fails_for_its_own_reason(
@@ -79,6 +91,29 @@ def test_each_negative_fixture_fails_for_its_own_reason(
     problems = workflow_lint.lint_file(FIXTURES / fixture)
     assert problems, fixture
     assert any(expected in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        "staging",
+        "{name: staging}",
+        "${{ 'staging' }}",
+        workflow_lint.CANONICAL_ENVIRONMENT,
+    ],
+    ids=["name", "mapping", "expression", "canonical"],
+)
+def test_a_scheduled_job_that_names_an_environment_is_one_problem_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], environment: str
+) -> None:
+    path = tmp_path / "scheduled.yml"
+    path.write_text(
+        "on:\n  schedule:\n    - cron: '17 3 * * 6'\n"
+        f"jobs:\n  build:\n    environment: {environment}\n"
+    )
+    err = _one_problem_line(path, capsys)
+    expected = "job 'build' names an environment and the workflow runs on schedule"
+    assert expected in err, err
 
 
 @pytest.mark.parametrize(
