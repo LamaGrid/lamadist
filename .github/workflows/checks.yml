@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: Apache-2.0
+---
+# The repository's static checks and the test suites that need no
+# builder image, no BitBake checkout, no container engine, and no test
+# target.  The job runs on a GitHub-hosted runner with a read-only
+# token, no secrets, and no environment, so it takes no build runner
+# and holds nothing that a pull request's code could reach.  A failed
+# check or test fails the job.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MISE_COLOR: 'false'
+
+jobs:
+  suites:
+    name: Lint and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Installs the tools that mise.lock pins: hk and its linters, uv,
+      # and the rclone that the mirror end-to-end tests drive.
+      - name: Install mise
+        uses: jdx/mise-action@v2
+
+      - name: Static checks
+        run: hk check --all
+
+      # The interpreter and the hash-pinned requirements that the check
+      # task uses for the layer tests.  Excluded: the one isolation test
+      # and the scheduler tests that need the kas BitBake checkout, and
+      # the live validation features, which need a QEMU or device target.
+      # The tests that read CI fail, rather than skip, when rclone or
+      # PyYAML is missing.  The next step runs the rest.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: |
+          uv venv -q --python 3.14 "${RUNNER_TEMP}/suites-venv"
+          uv pip install -q --python "${RUNNER_TEMP}/suites-venv/bin/python" \
+              --require-hashes -r tests/validate/requirements.txt
+          # The tests run rclone with a clean HOME, and the mise shim needs one.
+          rclone_bin="$(mise which rclone)"
+          PATH="$(dirname "${rclone_bin}"):${PATH}"
+          export PATH
+          "${RUNNER_TEMP}/suites-venv/bin/python" -m pytest -q -p no:cacheprovider \
+              tests/container tests/icecc tests/layer tests/repo \
+              tests/sizing \
+              tests/validate/test_collector.py tests/validate/test_rauc.py \
+              tests/validate/test_ssh_audit.py \
+              --deselect \
+              tests/icecc/test_check_task_isolation.py::test_isolation_is_reported_where_the_kernel_allows_it \
+              --ignore tests/sizing/test_sched.py
+
+      # The builder image runs publish.py under Python 3.10, so its tests
+      # and the two directories that read the workflow files run under
+      # 3.10 too, from their own hash-pinned requirements.
+      - name: Tests under Python 3.10
+        if: ${{ !cancelled() }}
+        run: |
+          uv venv -q --python 3.10 "${RUNNER_TEMP}/suites-venv-310"
+          uv pip install -q --python "${RUNNER_TEMP}/suites-venv-310/bin/python" \
+              --require-hashes -r tests/ci/requirements-py310.txt
+          # The tests run rclone with a clean HOME, and the mise shim needs one.
+          rclone_bin="$(mise which rclone)"
+          PATH="$(dirname "${rclone_bin}"):${PATH}"
+          export PATH
+          "${RUNNER_TEMP}/suites-venv-310/bin/python" -m pytest -q -p no:cacheprovider \
+              tests/publish tests/ci tests/workflow_lint
