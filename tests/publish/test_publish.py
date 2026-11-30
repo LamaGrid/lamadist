@@ -2849,10 +2849,12 @@ def _publish_bounded(
             how = (
                 "timed out" if isinstance(err, subprocess.TimeoutExpired) else "failed"
             )
-            out = (err.stdout or b"") + (err.stderr or b"")
-            failures.append(
-                f"rclone {verb} {how}; captured output:\n{out.decode(errors='replace')}"
+            out = "".join(
+                s if isinstance(s, str) else s.decode(errors="replace")
+                for s in (err.stdout, err.stderr)
+                if s
             )
+            failures.append(f"rclone {verb} {how}; captured output:\n{out}")
             raise
 
     monkeypatch.setattr(publish.subprocess, "run", recording_run)
@@ -2861,6 +2863,38 @@ def _publish_bounded(
     if failures:
         pytest.fail("publish stage failed: " + "\n".join(failures))
     return rc
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr"),
+    [("", "NOTICE: no config\n"), (b"", b"NOTICE: no config\n")],
+    ids=["text", "bytes"],
+)
+def test_a_failed_rclone_call_is_reported_with_its_output(
+    monkeypatch: pytest.MonkeyPatch, stdout: str | bytes, stderr: str | bytes
+) -> None:
+    """A failed call's output reaches the failure, as text or as bytes.
+
+    ``rclone obscure`` runs in text mode, so its captured output is a
+    ``str``, and the helper must not hide rclone's error behind a
+    ``TypeError``.
+    """
+
+    def failing_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        raise subprocess.CalledProcessError(1, cmd, output=stdout, stderr=stderr)
+
+    def main(argv: list[str], rclone: str) -> int:
+        try:
+            publish.subprocess.run([rclone, "obscure", "x"], check=True)
+        except subprocess.CalledProcessError:
+            return 1
+        return 0
+
+    monkeypatch.setattr(publish.subprocess, "run", failing_run)
+    monkeypatch.setattr(publish, "main", main)
+    with pytest.raises(pytest.fail.Exception, match="rclone obscure failed") as info:
+        _publish_bounded(monkeypatch, ["publish"], "rclone")
+    assert "NOTICE: no config" in str(info.value)
 
 
 MIRROR_HOSTS = ("127.0.0.1", "127.0.0.2")
