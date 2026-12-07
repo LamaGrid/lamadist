@@ -398,8 +398,7 @@ x86_64, verifiable in QEMU with OVMF and swtpm.
 
 **Milestone-close review (DONE 2026-07-17, pulled ahead of the
 fold):** the single Fable whole-body pass over the composed stack.
-Full report at `.local/state/agents/m4-security-review.md`.  It
-confirmed the boot chain, roothash/UKI coupling, and first-boot
+It confirmed the boot chain, roothash/UKI coupling, and first-boot
 provisioning ordering are sound, RATIFIED the mount_t overlay
 posture (with two conditions), and found holes the per-piece gates
 missed.  Resolved already:
@@ -410,8 +409,7 @@ missed.  Resolved already:
   unconditional), plus the scoped-claim and omission fixes
 
 Gate conditions folded into the M4 stage-B exit -- BOTH CLOSED
-2026-07-19 (evidence: `.local/state/agents/condition-b-harvest.md`,
-policy review `.local/state/agents/m4-policy-v2-review.md`):
+2026-07-19:
 
 - [x] Condition B: dontaudit-disabled harvest run on build 39
   (23 genuinely-missing rows), fixes landed (83782c2), and the
@@ -578,8 +576,7 @@ Clevis+Tang+TPM2 pre-bound keys.
   device-enrollment variant; NOT built this pass)
 - [x] Fable security review passed: round 1 REWORK (2 blockers,
   10 majors) -> SPEC rev 2 + doc amendments -> targeted
-  re-review ACCEPT-WITH-CHANGES, findings applied in rev 3;
-  reports in .local/state/agents/installer-spec-review*.md
+  re-review ACCEPT-WITH-CHANGES, findings applied in rev 3
 - [x] SECURITY.md extended with the installer attack surface
 
 **Increment 1 -- raw-image review installer: WORKING (2026-07-23).**
@@ -595,7 +592,7 @@ relabel exactly as the base-image gate proves.  Implemented in
 `meta-lamadist/recipes-core/installer` + `.../images/lamadist-
 installer-{initramfs,image}.bb` + `kas/installer.kas.yml` +
 `.mise/tasks/installer`.  Verified end-to-end under QEMU+OVMF Secure
-Boot enforcing (evidence: `.local/state/agents/installer-test/`):
+Boot enforcing:
 
 - [x] Stage 1: base image SB-enforcing boot regression (reused gate,
   GREEN)
@@ -694,8 +691,7 @@ waits for the Post-M4 validation gate (increment 1 of the validation
 suite green on both targets).
 
 - [x] Research pre-work: both surveys complete
-  (`.local/state/agents/m5-survey-meta-tegra.md`,
-  `m5-survey-meta-rockchip.md`).  Headline: the OS-level stack
+  (meta-tegra and meta-rockchip).  Headline: the OS-level stack
   (erofs+dm-verity, LUKS /var, RAUC, SELinux, IMA) ports as-is;
   every firmware-anchored property (systemd-boot+UKI, UEFI SB,
   TPM2/PCR7, boot counters) is per-platform.  Tegra is the larger
@@ -705,8 +701,7 @@ suite green on both targets).
   blobs on both ARM platforms (rkbin DDR/BL31/BL32; NVIDIA tegra
   binaries + edk2-non-osi) -- flagged to Lucas per license policy.
 - [x] Fable abstraction-design review (M5's one Fable pass,
-  2026-07-17): full report at
-  `.local/state/agents/m5-abstraction-review.md`.  Decisions
+  2026-07-17).  Decisions
   ACCEPTED as the M5 design of record:
   1. Platform seam: machine-selected `LAMADIST_BOOT_BACKEND` set
      only in machine includes (`lamadist-boot-sdboot-uki.inc`,
@@ -1045,7 +1040,7 @@ Per Lucas (2026-07-17):
   conversation memory.
 - In-flight scratch state (background task IDs, container names,
   deploy paths, log locations) is journaled to
-  `.local/state/agents/journal.md` (git-ignored) as it is created,
+  a git-ignored journal as it is created,
   not at the end of a turn, so a compaction or crash loses
   nothing.
 - Multi-agent workflow scripts are persisted to files, and
