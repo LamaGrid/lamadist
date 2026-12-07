@@ -381,9 +381,10 @@ test, and it ignores comments and key order.  It does not compare the
 storage step, the job's other keys, or the rest of the workflow.  The
 test needs PyYAML, which `tests/ci/requirements.txt` declares as a test
 dependency with hashes (compiled from `tests/ci/requirements.in` with
-`uv pip compile`, as for `tests/validate`).  It runs by hand; no hook
-or workflow runs it.  To run it, make a virtual environment, install the
-requirements into it, and run pytest with its Python:
+`uv pip compile`, as for `tests/validate`).  The Checks workflow runs
+it (see Checks Workflow below); no hook does.  To run it by hand, make a
+virtual environment, install the requirements into it, and run pytest
+with its Python:
 
 ```bash
 uv venv .cache/ci-tests-venv
@@ -436,6 +437,37 @@ checked.
 
 - **Sstate cache** (`/__w/_sstate`): Always preserved across builds.
 - **Build directory**: Cleaned on merges to `main`; reused on PR builds.
+
+### Checks Workflow
+
+`.github/workflows/checks.yml` runs the static checks and the test
+suites on pull requests to `main` and on pushes to `main`.  It needs a
+GitHub-hosted Ubuntu runner and nothing from a site: no secret, no
+variable, no environment, and a token that can only read the
+repository.  The Checks job runs on a GitHub-hosted runner, so it uses
+no site runner role and needs no site value.  A failed check or test
+fails the job.
+
+- **Static checks**: `hk check --all`, the first step of
+  `mise run check`, with the tools that `mise.lock` pins.  The rest of
+  that task (the KAS configuration dump) needs the builder image and
+  does not run here.
+- **Tests**: pytest under Python 3.14 in a virtual environment built
+  from the hash-pinned `tests/validate/requirements.txt`, as the check
+  task builds it.  The job runs `tests/container`, `tests/icecc`,
+  `tests/layer`, `tests/repo`, `tests/sizing`, and the unit tests of
+  `tests/validate` this way.  It leaves out the tests that need the kas BitBake
+  checkout (the task isolation test that runs BitBake's own check, and
+  `tests/sizing/test_sched.py`) and the live validation features, which
+  need a QEMU or device target.  Under `CI`, the mirror end-to-end tests
+  fail rather than skip without rclone, which mise installs.
+
+- **Tests under Python 3.10**: `container/publish/publish.py` runs
+  under the builder image's Python 3.10, so the job runs `tests/publish`,
+  `tests/ci`, and `tests/workflow_lint` under 3.10, in a second virtual
+  environment built from the hash-pinned
+  `tests/ci/requirements-py310.txt`.  That file is compiled from
+  `tests/ci/requirements.in` with `--python-version 3.10`.
 
 ### Publishing build cache objects
 
