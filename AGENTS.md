@@ -138,9 +138,7 @@ lab hosts).  All of these caused real missed or false alarms.
   Monitor-tool scripts and sandboxed shell commands are blocked from
   hosts outside the sandbox network allowlist; `nc` and `ssh` return
   rc 0 with empty output, so the watch arms, never fires, and looks
-  identical to "no event yet".  Any probe of private infrastructure
-  (build helpers, target devices) must run as an unsandboxed
-  background command.
+  identical to "no event yet".
 - **GitHub polling works sandboxed.**  `api.github.com` is on the
   sandbox allowlist, so `gh`-based CI watches are safe inside the
   Monitor tool.  Poll at ~60s; slower cadences plus GitHub API lag
