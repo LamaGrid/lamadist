@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Check commits or pull request text for private site words"
+#
+# Passes every argument to .mise/lib/private_words.py.  See the "Private
+# word check" section of docs/TOOLING.md.
+set -o errexit
+set -o nounset
+set -o pipefail
+
+# mise starts a task in the project root, not in the caller's folder.
+cd "${MISE_ORIGINAL_CWD:-.}"
+exec python3 "${MISE_CONFIG_ROOT}/.mise/lib/private_words.py" "$@"

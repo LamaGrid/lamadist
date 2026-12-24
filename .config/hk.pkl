@@ -43,12 +43,21 @@ hooks {
   ["commit-msg"] {
     steps {
       ["check-conventional-commit"] = Builtins.check_conventional_commit
+      ["private-words"] {
+        check = "python3 .mise/lib/private_words.py --message {{ commit_msg_file }}"
+      }
     }
   }
   ["pre-commit"] {
     fix = true
     stash = "git"
-    steps = linters
+    // Only a developer's checkout has a word list, so this step stays
+    // out of the linters that CI runs.
+    steps = (linters) {
+      ["private-words"] {
+        check = "python3 .mise/lib/private_words.py --staged"
+      }
+    }
   }
   ["pre-push"] {
     steps {
