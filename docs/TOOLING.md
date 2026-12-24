@@ -291,6 +291,7 @@ mise run vm --bsp qemuarm64 --cpu cortex-a76 --smp 8,clusters=2,cores=4 --mem 81
 | `mise run kas --bsp <bsp>` | Interactive KAS shell for specified BSP |
 | `mise run container:builder:shell` | Shell in container (without KAS) |
 | `mise run inspect --bsp <bsp>` | Dump KAS configuration for specified BSP |
+| `mise run agent:private-words <options>` | Check commits or pull request text for private words |
 
 **Examples**:
 ```bash
@@ -310,6 +311,70 @@ bitbake -e <recipe>                 # Show recipe environment
 bitbake-layers show-layers          # List layers
 bitbake-layers show-recipes         # List recipes
 ```
+
+### Private Word Check
+
+This repository is public.  The check keeps the words of a private site,
+such as its host names, out of what a change adds: added lines, new file
+names, commit messages, and pull request text.  It does not report text
+that already stands in the repository, and a merge commit counts only for
+what it adds itself.
+
+The Git hooks run it on each commit.  jj runs no Git hooks, so check the
+commits before each push, and check the title and the body of a pull
+request before you submit it:
+
+```bash
+# Each commit in a range: its message, added lines, and new file names
+mise run agent:private-words --require-words --range origin/main..HEAD
+
+# A pull request body, from a file or from standard input
+mise run agent:private-words --require-words --text /path/to/body.md
+```
+
+In a jj workspace, which is no Git checkout, add `--repo` with the path
+of the main checkout, and give the range as commit IDs or bookmarks.
+
+The commit-msg hook cannot see how Git will clean up a message.  Without
+an editor (`git commit -m` or `-F`), it checks every line.  After an
+editor, it leaves out the lines that start with `#`, and everything from
+a scissors line on.  Git's default cleanup removes the `#` lines, but it
+removes the text below a scissors line only with `--verbose` or
+`--cleanup=scissors`.  So the hook can miss text that Git stores, for
+example after `git commit -F FILE -e`, or with another `--cleanup` value.
+With another comment character, it can also block a commit for a comment
+of Git's own.  The range check reads the stored message, so it finds
+every line that the hook misses before a push.
+
+The check does not read the author and committer fields of a commit, or
+the text of a signed tag inside a merge commit.  A range that holds no
+commit is an error.
+
+**The list** is an untracked file, so that the words are never published.
+The check takes the first of these: the `--words` option, the
+`LAMADIST_PRIVATE_WORDS` variable, and
+`.local/share/lamadist/private-words.txt` in the main checkout.  Each line
+holds one entry, and every entry matches in any letter case:
+
+```text
+# Blank lines and lines that start with "#" are skipped.
+examplehost
+re:example-node-\d+
+```
+
+A plain entry matches as a whole word, so `examplehost` matches in
+`examplehost-1` but not in `examplehosts`.  An entry that starts with
+`re:` is a Python regular expression.
+
+**The output** names the place, the line number, and the line number of
+the entry in the list.  It never shows the entry or the matched text, and
+it withholds a file name that matches.
+
+| Exit code | Meaning |
+|------|-------------|
+| 0 | No match, or no list and no `--require-words` (standard error says that the check was skipped) |
+| 1 | At least one match |
+| 2 | Wrong use, a Git error, a range without a commit, a bad expression, or a missing or empty list with `--require-words` |
 
 ### Cleanup Tasks
 

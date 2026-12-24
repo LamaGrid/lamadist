@@ -22,3 +22,6 @@ target-version = "py314"
 "container/publish/publish.py" = "py310"
 # Its tests keep to Python 3.10 too.
 "tests/publish/*.py" = "py310"
+# A Git hook runs this check under the host's Python, 3.10 or later.
+".mise/lib/private_words.py" = "py310"
+"tests/repo/test_private_words.py" = "py310"
